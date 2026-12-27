@@ -1,3 +1,7 @@
+## 0.1.3
+
+- Clarify scale compatibility, scanning, packet decoding, and troubleshooting in the README.
+
 ## 0.1.2
 
 - Document installation from pub.dev and link to the GitHub repository.
