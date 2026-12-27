@@ -1,0 +1,24 @@
+name: flutter_ble_scale
+description: Scan for nearby BLE scales and read weight measurements from supported manufacturer advertisements.
+version: 0.1.1
+topics:
+  - bluetooth
+  - ble
+  - scale
+platforms:
+  android:
+  ios:
+
+environment:
+  sdk: ^3.8.1
+  flutter: '>=3.32.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_reactive_ble: ^5.4.0
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
