@@ -1,24 +1,40 @@
 # Flutter BLE Scale
 
-Read weight measurements from compatible Bluetooth Low Energy scales on Android and iOS without pairing or opening a connection. Each reading includes the weight, weighing status, raw manufacturer data, device ID, and signal strength.
+Use `flutter_ble_scale` to read weight from a Bluetooth Low Energy (BLE) scale in a Flutter app on Android or iOS. It decodes manufacturer data in BLE advertisements, so you can follow a live measurement and detect when weighing finishes without pairing or connecting.
 
-[pub.dev](https://pub.dev/packages/flutter_ble_scale) · [GitHub](https://github.com/NME5/Flutter-BLE-Scale) · [Report an issue](https://github.com/NME5/Flutter-BLE-Scale/issues)
+[pub.dev](https://pub.dev/packages/flutter_ble_scale) · [API reference](https://pub.dev/documentation/flutter_ble_scale/latest/) · [GitHub](https://github.com/NME5/Flutter-BLE-Scale) · [MIT license](https://github.com/NME5/Flutter-BLE-Scale/blob/master/LICENSE)
 
-The scanner supports scales that broadcast the [packet format below](#packet-format). Scales that require a connection to read measurements are outside its scope.
+## Will my scale work?
+
+Check **Manufacturer Data** in a BLE scanner while the scale is awake. The default decoder looks for a two-byte prefix starting with `C0`. Some scanners show these two bytes separately as the company ID.
+
+Here is a completed **64.25 kg** reading with an illustrative MAC address.
+
+```text
+C0 32  | 19 19  | 17 70  | 0A 01 25 | 02 00 00 00 00 01
+prefix | weight | status | unit     | MAC address
+```
+
+Compare several readings with the scale display. A matching prefix alone cannot identify a scale. If the device only sends weight through a connected GATT characteristic, this package cannot read it.
+
+| What you have | Where to start |
+| --- | --- |
+| A nearby scale broadcasting weight | [Scan for measurements](#scan-for-measurements) |
+| Manufacturer bytes including the company ID | Use [`tryDecode`](#decode-manufacturer-data) |
+| A 13-byte payload with the company ID shown separately | Use [`tryDecodePayload`](#decode-manufacturer-data) |
+| A known weight field at offsets 11 and 12 | See [fixed offsets](#fixed-offsets) |
 
 ## Installation
 
-Run this command in your Flutter app to install the package from pub.dev.
+Requires Flutter 3.32.0 or later and Dart `^3.8.1`. Run this command in your Flutter app.
 
 ```sh
 flutter pub add flutter_ble_scale
 ```
 
-Follow the [platform setup](#platform-setup) for Android or iOS before scanning.
+## Scan for measurements
 
-## Read nearby scale measurements
-
-Enable Bluetooth and grant the required permissions. Start scanning, then wake the scale. The example below prints only completed measurements and stops scanning after 30 seconds.
+Enable Bluetooth and grant the [required permissions](#platform-setup). Call `scanForWeights()` from your app, then wake the scale. This example prints completed readings with recognized units for 30 seconds.
 
 ```dart
 import 'package:flutter_ble_scale/flutter_ble_scale.dart';
@@ -28,6 +44,7 @@ Future<void> scanForWeights() async {
   final subscription = scanner.scanReadings().listen((reading) {
     final weight = reading.measurement;
     if (weight.isMeasurementComplete != true) return;
+    if (weight.weightUnit == ScaleWeightUnit.unknown) return;
     print('${reading.device.id}: ${weight.weightKg} kg (${weight.weightHex})');
   }, onError: (Object error) {
     print('Scale scan failed: $error');
@@ -38,34 +55,43 @@ Future<void> scanForWeights() async {
 }
 ```
 
-Remove the completion check to show live readings. A scale can broadcast the same result several times. Account for repeated readings before saving measurements. Listen to `scanner.status` for Bluetooth availability and permission changes.
+- **Live weight** — Remove the completion check to show readings while the scale is weighing. `isMeasurementComplete` is `false` during weighing, `true` when complete, and `null` for an unknown or missing status.
+- **One scale** — Find the device with `scanDevices()`, cancel discovery, then pass its `device.id` to `scanReadings(deviceId: id)`. The platform ID can differ from the MAC address in `measurement.deviceAddress`.
+- **Repeated results** — A scale can broadcast the same completed measurement several times. If you need one result, cancel the subscription after the first matching completed reading.
 
-Use `scanDevices()` to inspect nearby device IDs and manufacturer data. Pass an ID to `scanReadings(deviceId: id)` to limit readings to that device. Device IDs are platform-specific. Cancel the device discovery subscription before starting the readings subscription.
+## Decode manufacturer data
 
-## Decode saved manufacturer data
-
-If you already have the manufacturer bytes, decode them without starting a Bluetooth scan.
+Use `ScaleDecoder` to parse captured bytes without starting a scan. Both calls below decode the same measurement. Choose the one that matches how your scanner reports the company ID.
 
 ```dart
 import 'package:flutter_ble_scale/scale_decoder.dart';
 
 void main() {
-  final measurement = const ScaleDecoder().tryDecode([
-    0xc0, 0x5c, 0x14, 0x37, 0x17, 0x70, 0x0a, 0x01, 0x25,
+  const decoder = ScaleDecoder();
+  const payload = [
+    0x19, 0x19, 0x17, 0x70, 0x0a, 0x01, 0x25,
     0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
-  ]);
+  ];
+
+  // Company ID included in the manufacturer bytes.
+  final measurement = decoder.tryDecode([0xc0, 0x32, ...payload]);
   if (measurement == null) return;
-  print(measurement.weightKg); // 51.75
-  print(measurement.weightHex); // 0x1437
+  print(measurement.weightKg); // 64.25
+  print(measurement.weightHex); // 0x1919
   print(measurement.deviceAddress); // 02:00:00:00:00:01
   print(measurement.isMeasurementComplete); // true
-  print(measurement.weightUnit); // ScaleWeightUnit.kilograms
+
+  // Company ID shown separately.
+  final fromPayload = decoder.tryDecodePayload(payload);
+  print(fromPayload?.weightKg); // 64.25
 }
 ```
 
 ## Packet format
 
-Use `tryDecode` for manufacturer data starting with `C0 XX`, optionally preceded by `FF` or `10 FF`. When the scanner lists the company ID separately, pass the remaining 13 bytes to `tryDecodePayload`. The offsets below start at the first weight byte.
+`tryDecode` accepts manufacturer data starting with `C0 XX`, an `FF C0 XX` prefix, or a length-prefixed manufacturer record such as `10 FF C0 XX …`. Extract that record first if you have a full advertising packet.
+
+`tryDecodePayload` expects exactly 13 bytes with `0A 01` at offsets 4 and 5. The table counts from the first weight byte, starting at zero.
 
 | Bytes | Field | Interpretation |
 | --- | --- | --- |
@@ -74,7 +100,7 @@ Use `tryDecode` for manufacturer data starting with `C0 XX`, optionally preceded
 | 4–6 | Unit | `0A 01 24` and `0A 01 25` kg, `0A 01 31` lb, `0A 01 39` st:lb. |
 | 7–12 | MAC address | Six bytes in display order. |
 
-Check `weightUnit` before using conversions. Unknown units retain the legacy assumption of hundredths of a kilogram. The optional `fixedOffset` format reads manufacturer bytes 11 and 12 as hundredths of a kilogram and requires a device ID when scanning.
+Use `weightValue` for the scale's selected unit, `weightKg` or `weightLb` for conversions, and `rawWeight` for the original integer. Check `weightUnit` first. When it is `ScaleWeightUnit.unknown`, the decoder assumes hundredths of a kilogram.
 
 ### Pound and stone precision
 
@@ -86,6 +112,10 @@ final readings = ScaleScanner().scanReadings(decoder: decoder);
 ```
 
 Stone conversion is provisional. The decoder interprets `09 58` as 9.58 stone and rounds to whole pounds for `weightStonePounds` (`9:8`). Only one display example is available. Use `weightHex` to compare the original field with the scale display.
+
+### Fixed offsets
+
+Use `const ScaleDecoder(format: ScalePacketFormat.fixedOffset)` only if you know that manufacturer bytes 11 and 12 encode hundredths of a kilogram. Pass both `decoder` and `deviceId` to `scanReadings`. This layout has no identifying prefix and provides no unit code, completion flag, or MAC address. The filters in the default scan example would skip these readings.
 
 ## Platform setup
 
@@ -107,3 +137,13 @@ Request Nearby Devices permission at runtime on Android 12 and later. On Android
 ### iOS
 
 Add `NSBluetoothAlwaysUsageDescription` to the host app's `ios/Runner/Info.plist` with a message explaining why the app scans for a scale. If the app also supports iOS 12, add `NSBluetoothPeripheralUsageDescription`. Test scanning on a physical phone.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| No devices appear | Listen to `scanner.status` and check for `BleStatus.ready`. Wake the scale while scanning. |
+| The device appears but no weight prints | Inspect `device.manufacturerData` from `scanDevices()`. Compare it with the [packet format](#packet-format). Check whether the example's status or unit filters skipped the reading. |
+| Weight in pounds is off by a factor of ten | Compare `weightHex` with the display and select the correct [pound resolution](#pound-and-stone-precision). |
+
+To [report a compatibility issue](https://github.com/NME5/Flutter-BLE-Scale/issues), include the scale model, phone OS, package version, and an example packet with the expected reading and unit. Replace the six address bytes with dummy bytes before posting.
