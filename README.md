@@ -1,55 +1,69 @@
 # Flutter BLE Scale
 
-`flutter_ble_scale` discovers nearby Bluetooth Low Energy devices on Android and iOS and converts supported scale advertisements into weight readings. Each reading includes the raw weight field in hex, kilograms, pounds, the original manufacturer bytes, and the device ID and signal strength.
+Read weight measurements from compatible Bluetooth Low Energy scales on Android and iOS without pairing or opening a connection. Each reading includes the weight, weighing status, raw manufacturer data, device ID, and signal strength.
 
-## Install locally
+[pub.dev](https://pub.dev/packages/flutter_ble_scale) · [GitHub](https://github.com/NME5/Flutter-BLE-Scale) · [Report an issue](https://github.com/NME5/Flutter-BLE-Scale/issues)
 
-Add a path dependency to your Flutter app's `pubspec.yaml` and run `flutter pub get`. Set `path` to the folder containing this package's `pubspec.yaml`.
+The scanner supports scales that broadcast the [packet format below](#packet-format). Scales that require a connection to read measurements are outside its scope.
 
-```yaml
-dependencies:
-  flutter_ble_scale:
-    path: ../Bluetooth Scale
+## Installation
+
+Run this command in your Flutter app to install the package from pub.dev.
+
+```sh
+flutter pub add flutter_ble_scale
 ```
+
+Follow the [platform setup](#platform-setup) for Android or iOS before scanning.
 
 ## Read nearby scale measurements
 
-Configure the host app's Bluetooth permissions, enable Bluetooth, and step on the scale to wake it up. Listen to `scanner.status` to surface adapter state and permission errors in your app.
+Enable Bluetooth and grant the required permissions. Start scanning, then wake the scale. The example below prints only completed measurements and stops scanning after 30 seconds.
 
 ```dart
 import 'package:flutter_ble_scale/flutter_ble_scale.dart';
 
-final scanner = ScaleScanner();
-final subscription = scanner.scanReadings().listen((reading) {
-  final weight = reading.measurement;
-  print('${reading.device.id}: ${weight.weightKg} kg (${weight.weightHex})');
-}, onError: (Object error) {
-  print('Scale scan failed: $error');
-});
+Future<void> scanForWeights() async {
+  final scanner = ScaleScanner();
+  final subscription = scanner.scanReadings().listen((reading) {
+    final weight = reading.measurement;
+    if (weight.isMeasurementComplete != true) return;
+    print('${reading.device.id}: ${weight.weightKg} kg (${weight.weightHex})');
+  }, onError: (Object error) {
+    print('Scale scan failed: $error');
+  });
 
-// When leaving the screen or stopping the scan:
-// await subscription.cancel();
+  await Future<void>.delayed(const Duration(seconds: 30));
+  await subscription.cancel();
+}
 ```
+
+Remove the completion check to show live readings. A scale can broadcast the same result several times. Account for repeated readings before saving measurements. Listen to `scanner.status` for Bluetooth availability and permission changes.
 
 Use `scanDevices()` to inspect nearby device IDs and manufacturer data. Pass an ID to `scanReadings(deviceId: id)` to limit readings to that device. Device IDs are platform-specific. Cancel the device discovery subscription before starting the readings subscription.
 
 ## Decode saved manufacturer data
 
-Import `package:flutter_ble_scale/scale_decoder.dart` to decode bytes without initializing Flutter or Bluetooth. Run the offline example with `dart run example/main.dart` after installing dependencies.
+If you already have the manufacturer bytes, decode them without starting a Bluetooth scan.
 
 ```dart
-final measurement = const ScaleDecoder().tryDecode([
-  0xc0, 0x5c, 0x14, 0x37, 0x17, 0x70, 0x0a, 0x01, 0x25,
-  0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
-]);
-print(measurement?.weightKg);  // 51.75
-print(measurement?.weightHex); // 0x1437
-print(measurement?.deviceAddress); // 02:00:00:00:00:01
-print(measurement?.statusHex); // 0x1770
-print(measurement?.isMeasurementComplete); // true
-print(measurement?.unitCodeHex); // 0x0A0125
-print(measurement?.weightUnit); // ScaleWeightUnit.kilograms
+import 'package:flutter_ble_scale/scale_decoder.dart';
+
+void main() {
+  final measurement = const ScaleDecoder().tryDecode([
+    0xc0, 0x5c, 0x14, 0x37, 0x17, 0x70, 0x0a, 0x01, 0x25,
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
+  ]);
+  if (measurement == null) return;
+  print(measurement.weightKg); // 51.75
+  print(measurement.weightHex); // 0x1437
+  print(measurement.deviceAddress); // 02:00:00:00:00:01
+  print(measurement.isMeasurementComplete); // true
+  print(measurement.weightUnit); // ScaleWeightUnit.kilograms
+}
 ```
+
+## Packet format
 
 Use `tryDecode` for manufacturer data starting with `C0 XX`, optionally preceded by `FF` or `10 FF`. When the scanner lists the company ID separately, pass the remaining 13 bytes to `tryDecodePayload`. The offsets below start at the first weight byte.
 

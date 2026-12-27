@@ -1,3 +1,8 @@
+## 0.1.2
+
+- Document installation from pub.dev and link to the GitHub repository.
+- Show how to filter completed readings, stop scanning, and decode saved packets.
+
 ## 0.1.1
 
 - Decode 13-byte scale payloads when the scanner shows the company ID separately.
